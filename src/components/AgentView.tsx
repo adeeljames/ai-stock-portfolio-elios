@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   Play,
   AlertTriangle,
@@ -32,6 +32,13 @@ export const AgentView: React.FC<AgentViewProps> = ({
   onSignIn,
 }) => {
   const [selectedId, setSelectedId] = useState<string>(analyses[0]?.id || '');
+
+  useEffect(() => {
+    if (analyses[0]?.id) {
+      setSelectedId(analyses[0].id);
+    }
+  }, [analyses[0]?.id]);
+
   const active =
     analyses.find((a) => a.id === selectedId) || analyses[0] || null;
 

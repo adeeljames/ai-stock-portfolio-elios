@@ -454,11 +454,27 @@ function PortfolioApp() {
         throw new Error('Server returned an empty analysis payload. Please retry.');
       }
       const analysis = data.analysis as PortfolioAnalysis;
-      await saveAnalysisRecord(user.uid, analysis);
       setAnalyses((prev) => [
         analysis,
         ...prev.filter((a) => a.id !== analysis.id),
       ]);
+      try {
+        await saveAnalysisRecord(user.uid, analysis);
+      } catch (saveErr) {
+        console.error('Could not persist analysis to Firestore:', saveErr);
+        let saveMsg = 'Could not save report to history.';
+        if (saveErr instanceof Error) {
+          try {
+            const parsed = JSON.parse(saveErr.message);
+            if (parsed?.error) saveMsg = String(parsed.error);
+          } catch {
+            saveMsg = saveErr.message;
+          }
+        }
+        setAgentError(
+          `Analysis completed, but saving it to history failed (${saveMsg}). Please check your connection and try saving again.`
+        );
+      }
     } catch (err) {
       setAgentError(
         err instanceof Error ? err.message : 'Unable to run portfolio analysis.'

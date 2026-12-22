@@ -480,30 +480,41 @@ export async function saveAnalysisRecord(
   const id = makeDeterministicId('an', analysis.idempotencyKey);
   const path = `users/${uid}/analyses/${id}`;
   const ref = doc(db, 'users', uid, 'analyses', id);
+  const payload = {
+    id,
+    ownerId: uid,
+    periodKey: analysis.periodKey.slice(0, 16),
+    triggerType: analysis.triggerType,
+    model: analysis.model.slice(0, 64),
+    promptVersion: analysis.promptVersion.slice(0, 32),
+    idempotencyKey: analysis.idempotencyKey.slice(0, 128),
+    summary: analysis.summary.slice(0, 4000),
+    performanceNotes: analysis.performanceNotes.slice(0, 3000),
+    concentrationNotes: analysis.concentrationNotes.slice(0, 3000),
+    dataQualityNotes: analysis.dataQualityNotes.slice(0, 2000),
+    recommendations: analysis.recommendations.slice(0, 10),
+    basisAndLimitations: analysis.basisAndLimitations.slice(0, 2500),
+    metricsSnapshot: analysis.metricsSnapshot,
+    toolsUsed: analysis.toolsUsed.slice(0, 10),
+    createdAt: serverTimestamp(),
+  };
+
   try {
-    const existing = await getDoc(ref);
-    if (existing.exists()) {
-      return; // Idempotent retry: never duplicate or overwrite saved audit history
-    }
-    await setDoc(ref, {
-      id,
-      ownerId: uid,
-      periodKey: analysis.periodKey.slice(0, 16),
-      triggerType: analysis.triggerType,
-      model: analysis.model.slice(0, 64),
-      promptVersion: analysis.promptVersion.slice(0, 32),
-      idempotencyKey: analysis.idempotencyKey.slice(0, 128),
-      summary: analysis.summary.slice(0, 4000),
-      performanceNotes: analysis.performanceNotes.slice(0, 3000),
-      concentrationNotes: analysis.concentrationNotes.slice(0, 3000),
-      dataQualityNotes: analysis.dataQualityNotes.slice(0, 2000),
-      recommendations: analysis.recommendations.slice(0, 10),
-      basisAndLimitations: analysis.basisAndLimitations.slice(0, 2500),
-      metricsSnapshot: analysis.metricsSnapshot,
-      toolsUsed: analysis.toolsUsed.slice(0, 10),
-      createdAt: serverTimestamp(),
-    });
+    await setDoc(ref, payload);
   } catch (err) {
+    const code = (err as { code?: string })?.code || '';
+    const msg = err instanceof Error ? err.message : String(err);
+    // Append-only rule denies update if the exact idempotent analysis ID already exists
+    if (code === 'permission-denied' || msg.includes('already exists')) {
+      try {
+        const existing = await getDoc(ref);
+        if (existing.exists()) {
+          return;
+        }
+      } catch {
+        // Fall through to normal Firestore error handling
+      }
+    }
     handleFirestoreError(err, OperationType.CREATE, path);
   }
 }
