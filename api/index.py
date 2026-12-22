@@ -63,11 +63,13 @@ class AnalyzeRequest(BaseModel):
 @app.get("/api/health")
 async def health() -> dict[str, str]:
     finnhub_ready = bool(os.environ.get("FINNHUB_API_KEY", "").strip())
+    groq_ready = bool(os.environ.get("GROQ_API_KEY", "").strip())
     return {
         "status": "ok",
         "backend": "python-fastapi",
         "provider": "Finnhub" if finnhub_ready else "Finnhub (fallback: Yahoo Finance)",
         "finnhubConfigured": "true" if finnhub_ready else "false",
+        "groqConfigured": "true" if groq_ready else "false",
         "aiProvider": "Groq",
         "aiModel": os.environ.get("GROQ_MODEL", AGENT_MODEL),
         "limits": PROVIDER_LIMITS_NOTE,
@@ -145,6 +147,8 @@ async def agent_analyze(
         msg = str(exc)
         status = 503 if "GROQ_API_KEY" in msg else 500
         raise HTTPException(status_code=status, detail=msg)
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"Agent analysis failed: {exc}")
 
 
 @app.get("/api/docs/readme", response_class=PlainTextResponse)

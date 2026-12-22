@@ -401,34 +401,57 @@ function PortfolioApp() {
         },
         body: JSON.stringify({
           accounts: accounts.map((a) => ({
-            id: a.id,
-            ownerId: a.ownerId,
-            name: a.name,
-            type: a.type,
-            institution: a.institution,
+            id: String(a.id || ''),
+            ownerId: String(a.ownerId || user.uid),
+            name: String(a.name || 'Account'),
+            type: a.type || 'other',
+            institution: String(a.institution || ''),
             currency: 'USD',
-            notes: a.notes,
+            notes: String(a.notes || ''),
           })),
           holdings: holdings.map((h) => ({
-            id: h.id,
-            ownerId: h.ownerId,
-            accountId: h.accountId,
-            ticker: h.ticker,
-            companyName: h.companyName,
-            quantity: h.quantity,
-            purchasePrice: h.purchasePrice,
-            purchaseDate: h.purchaseDate,
-            fees: h.fees,
-            notes: h.notes,
-            idempotencyKey: h.idempotencyKey,
+            id: String(h.id || ''),
+            ownerId: String(h.ownerId || user.uid),
+            accountId: String(h.accountId || ''),
+            ticker: normalizeTicker(String(h.ticker || '')),
+            companyName: String(h.companyName || ''),
+            quantity: Number(h.quantity),
+            purchasePrice: Number(h.purchasePrice),
+            purchaseDate: String(h.purchaseDate || ''),
+            fees: Number(h.fees || 0),
+            notes: String(h.notes || ''),
+            idempotencyKey: String(h.idempotencyKey || h.id || ''),
           })),
           triggerType,
           idempotencyKey,
         }),
       });
-      const data = await resp.json();
+      const rawText = await resp.text();
+      let data: any = null;
+      try {
+        data = rawText ? JSON.parse(rawText) : null;
+      } catch {
+        data = null;
+      }
       if (!resp.ok) {
-        throw new Error(data.error || 'Agent analysis failed.');
+        let serverMsg = '';
+        if (typeof data?.error === 'string') {
+          serverMsg = data.error;
+        } else if (typeof data?.detail === 'string') {
+          serverMsg = data.detail;
+        } else if (Array.isArray(data?.detail)) {
+          serverMsg = data.detail
+            .map((d: any) => d?.msg || JSON.stringify(d))
+            .join('; ');
+        } else if (rawText) {
+          serverMsg = rawText.slice(0, 220);
+        }
+        throw new Error(
+          serverMsg || `Agent analysis failed (HTTP ${resp.status}).`
+        );
+      }
+      if (!data?.analysis) {
+        throw new Error('Server returned an empty analysis payload. Please retry.');
       }
       const analysis = data.analysis as PortfolioAnalysis;
       await saveAnalysisRecord(user.uid, analysis);

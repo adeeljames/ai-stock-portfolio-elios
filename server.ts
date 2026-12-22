@@ -60,10 +60,12 @@ async function startServer() {
 
   app.get('/api/health', (_req, res) => {
     const finnhubReady = Boolean((process.env.FINNHUB_API_KEY || '').trim());
+    const groqReady = Boolean((process.env.GROQ_API_KEY || '').trim());
     res.json({
       status: 'ok',
       provider: finnhubReady ? 'Finnhub' : 'Finnhub (fallback: Yahoo Finance)',
       finnhubConfigured: finnhubReady,
+      groqConfigured: groqReady,
       aiProvider: 'Groq',
       aiModel: process.env.GROQ_MODEL || 'openai/gpt-oss-20b',
       limits: PROVIDER_LIMITS_NOTE,

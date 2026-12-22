@@ -46,13 +46,13 @@ const AGENT_TOOLS = [
 
 const SYSTEM_INSTRUCTION = `You are a careful portfolio analysis assistant inside Meridian Portfolio Ledger.
 Follow these strict rules:
-1. Call the provided read-only tools first to retrieve verified deterministic numbers. Never invent prices, returns, weights, or ticker data.
+1. Rely ONLY on the verified deterministic numbers returned by the read-only tools. Never invent prices, returns, weights, or ticker data.
 2. Write in clear, calm, plain language for a non-technical individual investor. Do not use em dashes, hype, or canned phrases.
 3. Explain performance, multi-account combined positions, and single-stock concentration clearly.
 4. Always flag missing, stale, or after-hours quotes explicitly and explain which lots were excluded from market value.
 5. Every recommendation must include a concrete basis (tied to the verified data) and clear limitations (e.g., excludes taxes, dividends, outside assets, and personal risk tolerance).
 6. State clearly that trade execution and licensed financial advice are outside this application.
-7. Return ONLY valid JSON matching this schema:
+7. Output ONLY valid JSON matching this exact schema:
 {
   "summary": "string",
   "performanceNotes": "string",
@@ -74,13 +74,35 @@ Follow these strict rules:
 function extractJsonObject(raw: string): any {
   let text = raw.trim();
   if (text.startsWith('```')) {
-    text = text.replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/, '');
+    text = text.replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/, '').trim();
   }
-  return JSON.parse(text.trim());
+  try {
+    const parsed = JSON.parse(text);
+    if (parsed && typeof parsed === 'object') return parsed;
+  } catch {
+    // Try slicing outermost JSON object below
+  }
+  const start = text.indexOf('{');
+  const end = text.lastIndexOf('}');
+  if (start !== -1 && end !== -1 && end > start) {
+    return JSON.parse(text.slice(start, end + 1));
+  }
+  throw new Error('No valid JSON object found in model output.');
+}
+
+async function extractGroqError(resp: Response): Promise<string> {
+  const text = await resp.text();
+  try {
+    const data = JSON.parse(text);
+    if (data?.error?.message) return String(data.error.message);
+  } catch {
+    // ignore
+  }
+  return text.slice(0, 300);
 }
 
 async function callGroq(apiKey: string, payload: Record<string, unknown>): Promise<any> {
-  const resp = await fetch(GROQ_API_URL, {
+  let resp = await fetch(GROQ_API_URL, {
     method: 'POST',
     headers: {
       Authorization: `Bearer ${apiKey}`,
@@ -88,11 +110,87 @@ async function callGroq(apiKey: string, payload: Record<string, unknown>): Promi
     },
     body: JSON.stringify(payload),
   });
+  if (resp.status === 400 && 'reasoning_effort' in payload) {
+    const msg = await extractGroqError(resp);
+    if (msg.toLowerCase().includes('reasoning_effort')) {
+      const rest = { ...payload };
+      delete rest.reasoning_effort;
+      resp = await fetch(GROQ_API_URL, {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${apiKey}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify(rest),
+      });
+    } else {
+      throw new Error(`Groq API error (400): ${msg}`);
+    }
+  }
   if (!resp.ok) {
-    const errText = await resp.text();
-    throw new Error(`Groq API error (${resp.status}): ${errText.slice(0, 300)}`);
+    const errMsg = await extractGroqError(resp);
+    throw new Error(`Groq API error (${resp.status}): ${errMsg}`);
   }
   return resp.json();
+}
+
+function sanitizeAssistantMessage(assistantMsg: any): Record<string, unknown> {
+  const toolCalls: any[] = Array.isArray(assistantMsg?.tool_calls)
+    ? assistantMsg.tool_calls
+    : [];
+  const cleaned: Record<string, unknown> = {
+    role: 'assistant',
+    content: typeof assistantMsg?.content === 'string' ? assistantMsg.content : '',
+  };
+  if (toolCalls.length > 0) {
+    cleaned.tool_calls = toolCalls.map((call) => ({
+      id: String(call?.id || call?.function?.name || 'tool_call'),
+      type: 'function',
+      function: {
+        name: String(call?.function?.name || ''),
+        arguments: String(call?.function?.arguments || '{}'),
+      },
+    }));
+  }
+  return cleaned;
+}
+
+async function synthesizeFromVerifiedPayloads(params: {
+  apiKey: string;
+  model: string;
+  periodKey: string;
+  triggerType: string;
+  toolPayloads: Record<string, unknown>;
+}): Promise<any> {
+  const directPrompt = `Analyze this user's portfolio for period ${params.periodKey} (trigger: ${params.triggerType}).
+Below are the exact verified outputs from the three read-only server tools.
+Use only these verified figures and return ONLY valid JSON matching the required schema.
+
+get_verified_portfolio_metrics:
+${JSON.stringify(params.toolPayloads.get_verified_portfolio_metrics)}
+
+get_concentration_analysis:
+${JSON.stringify(params.toolPayloads.get_concentration_analysis)}
+
+get_data_freshness_report:
+${JSON.stringify(params.toolPayloads.get_data_freshness_report)}`;
+
+  const payload: Record<string, unknown> = {
+    model: params.model,
+    messages: [
+      { role: 'system', content: SYSTEM_INSTRUCTION },
+      { role: 'user', content: directPrompt },
+    ],
+    temperature: 0.2,
+    max_completion_tokens: 2048,
+    response_format: { type: 'json_object' },
+  };
+  if (params.model.toLowerCase().includes('gpt-oss')) {
+    payload.reasoning_effort = 'low';
+  }
+  const resp = await callGroq(params.apiKey, payload);
+  const raw = String(resp?.choices?.[0]?.message?.content || '');
+  return extractJsonObject(raw);
 }
 
 export async function runPortfolioAgentAnalysis(params: {
@@ -107,7 +205,7 @@ export async function runPortfolioAgentAnalysis(params: {
   const model = (process.env.GROQ_MODEL || AGENT_MODEL).trim() || 'openai/gpt-oss-20b';
   if (!apiKey) {
     throw new Error(
-      'GROQ_API_KEY is not configured on the server. Add it in Vercel Environment Variables (or Settings > Secrets) to run the analysis agent.'
+      'GROQ_API_KEY is not configured on the server. Add it in Vercel Environment Variables (or Settings > Secrets) and redeploy.'
     );
   }
 
@@ -124,7 +222,7 @@ export async function runPortfolioAgentAnalysis(params: {
       : `ondemand-${periodKey}-${new Date().toISOString().slice(0, 16).replace(/[^0-9]/g, '')}`)
   ).slice(0, 128);
 
-  const toolsUsed = new Set<string>();
+  let toolsUsed: string[] = [];
   const toolPayloads: Record<string, unknown> = {
     get_verified_portfolio_metrics: {
       currency: metrics.currency,
@@ -197,62 +295,85 @@ If the portfolio has zero holdings, explain clearly that no recommendations can 
     { role: 'user', content: userPrompt },
   ];
 
-  const turn1 = await callGroq(apiKey, {
-    model,
-    messages,
-    tools: AGENT_TOOLS,
-    tool_choice: 'auto',
-    temperature: 0.2,
-  });
-
-  const assistantMsg = turn1?.choices?.[0]?.message || {};
-  const toolCalls: any[] = Array.isArray(assistantMsg.tool_calls)
-    ? assistantMsg.tool_calls
-    : [];
-  let rawOutput = String(assistantMsg.content || '');
-
-  if (toolCalls.length > 0) {
-    messages.push(assistantMsg);
-    for (const call of toolCalls) {
-      const fnName = String(call?.function?.name || '');
-      if (fnName) toolsUsed.add(fnName);
-      const output = toolPayloads[fnName] ?? { error: `Unknown tool: ${fnName}` };
-      messages.push({
-        role: 'tool',
-        tool_call_id: call.id || fnName,
-        content: JSON.stringify(output),
-      });
-    }
-
-    const turn2 = await callGroq(apiKey, {
+  let parsed: any = null;
+  try {
+    const turn1Payload: Record<string, unknown> = {
       model,
       messages,
+      tools: AGENT_TOOLS,
+      tool_choice: 'auto',
       temperature: 0.2,
-      response_format: { type: 'json_object' },
-    });
-    rawOutput = String(turn2?.choices?.[0]?.message?.content || '');
+      max_completion_tokens: 1024,
+    };
+    if (model.toLowerCase().includes('gpt-oss')) {
+      turn1Payload.reasoning_effort = 'low';
+    }
+    const turn1 = await callGroq(apiKey, turn1Payload);
+    const assistantMsg = turn1?.choices?.[0]?.message || {};
+    const toolCalls: any[] = Array.isArray(assistantMsg.tool_calls)
+      ? assistantMsg.tool_calls
+      : [];
+
+    if (toolCalls.length > 0) {
+      messages.push(sanitizeAssistantMessage(assistantMsg));
+      for (const call of toolCalls) {
+        const fnName = String(call?.function?.name || '');
+        if (fnName && !toolsUsed.includes(fnName)) toolsUsed.push(fnName);
+        const output = toolPayloads[fnName] ?? { error: `Unknown tool: ${fnName}` };
+        messages.push({
+          role: 'tool',
+          tool_call_id: String(call?.id || fnName),
+          content: JSON.stringify(output),
+        });
+      }
+
+      const turn2Payload: Record<string, unknown> = {
+        model,
+        messages,
+        temperature: 0.2,
+        max_completion_tokens: 2048,
+        response_format: { type: 'json_object' },
+      };
+      if (model.toLowerCase().includes('gpt-oss')) {
+        turn2Payload.reasoning_effort = 'low';
+      }
+      const turn2 = await callGroq(apiKey, turn2Payload);
+      const rawOutput = String(turn2?.choices?.[0]?.message?.content || '');
+      parsed = extractJsonObject(rawOutput);
+    } else if (typeof assistantMsg.content === 'string' && assistantMsg.content.trim()) {
+      try {
+        const candidate = extractJsonObject(assistantMsg.content);
+        if (candidate?.summary) parsed = candidate;
+      } catch {
+        parsed = null;
+      }
+    }
+  } catch {
+    parsed = null;
   }
 
-  let parsed: any;
-  try {
-    parsed = extractJsonObject(rawOutput);
-  } catch {
-    throw new Error(
-      'The Groq analysis agent returned an unexpected response format. Please retry the run.'
-    );
+  if (!parsed) {
+    parsed = await synthesizeFromVerifiedPayloads({
+      apiKey,
+      model,
+      periodKey,
+      triggerType: params.triggerType,
+      toolPayloads,
+    });
+    toolsUsed = Object.keys(toolPayloads);
   }
 
   const recommendations = Array.isArray(parsed.recommendations)
     ? parsed.recommendations.slice(0, 6).map((r: any) => ({
-        title: String(r.title || 'Portfolio review note').slice(0, 140),
+        title: String(r?.title || 'Portfolio review note').slice(0, 140),
         priority:
-          r.priority === 'high' || r.priority === 'medium' || r.priority === 'low'
+          r?.priority === 'high' || r?.priority === 'medium' || r?.priority === 'low'
             ? r.priority
             : 'medium',
-        action: String(r.action || '').slice(0, 400),
-        rationale: String(r.rationale || '').slice(0, 500),
-        basis: String(r.basis || '').slice(0, 400),
-        limitations: String(r.limitations || '').slice(0, 400),
+        action: String(r?.action || '').slice(0, 400),
+        rationale: String(r?.rationale || '').slice(0, 500),
+        basis: String(r?.basis || '').slice(0, 400),
+        limitations: String(r?.limitations || '').slice(0, 400),
       }))
     : [];
 
@@ -264,12 +385,18 @@ If the portfolio has zero holdings, explain clearly that no recommendations can 
     model,
     promptVersion: AGENT_PROMPT_VERSION,
     idempotencyKey,
-    summary: String(parsed.summary || '').slice(0, 4000),
+    summary: String(
+      parsed.summary ||
+        'Portfolio analysis completed using verified holdings and market quotes.'
+    ).slice(0, 4000),
     performanceNotes: String(parsed.performanceNotes || '').slice(0, 3000),
     concentrationNotes: String(parsed.concentrationNotes || '').slice(0, 3000),
     dataQualityNotes: String(parsed.dataQualityNotes || '').slice(0, 2000),
     recommendations,
-    basisAndLimitations: String(parsed.basisAndLimitations || '').slice(0, 2500),
+    basisAndLimitations: String(
+      parsed.basisAndLimitations ||
+        'Analysis uses deterministic server-side metrics and excludes taxes, dividends, outside assets, and trade execution.'
+    ).slice(0, 2500),
     metricsSnapshot: {
       totalMarketValue: metrics.totalMarketValue,
       totalCostBasis: metrics.totalCostBasis,
@@ -280,7 +407,7 @@ If the portfolio has zero holdings, explain clearly that no recommendations can 
       hasMissingQuotes: metrics.hasMissingQuotes,
       hasStaleQuotes: metrics.hasStaleQuotes,
     },
-    toolsUsed: Array.from(toolsUsed),
+    toolsUsed,
     createdAt: new Date().toISOString(),
   };
 }
