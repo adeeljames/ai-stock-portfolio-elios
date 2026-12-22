@@ -1,0 +1,159 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Private user settings and metadata scoped to the authenticated owner.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_-]+$" },
+        "email": { "type": "string", "format": "email", "maxLength": 254 },
+        "displayName": { "type": "string", "maxLength": 120 },
+        "baseCurrency": { "type": "string", "enum": ["USD"] },
+        "analysisCadence": { "type": "string", "enum": ["monthly"] },
+        "lastAutoAnalysisMonth": { "type": "string", "maxLength": 7 },
+        "sampleSeeded": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "email", "displayName", "baseCurrency", "analysisCadence", "sampleSeeded", "createdAt", "updatedAt"]
+    },
+    "Account": {
+      "title": "Account",
+      "description": "An investment or retirement account owned by a single user.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_-]+$" },
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_-]+$" },
+        "name": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "type": { "type": "string", "enum": ["taxable", "roth_ira", "traditional_ira", "401k", "hsa", "other"] },
+        "institution": { "type": "string", "maxLength": 80 },
+        "currency": { "type": "string", "enum": ["USD"] },
+        "notes": { "type": "string", "maxLength": 300 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "ownerId", "name", "type", "institution", "currency", "notes", "createdAt", "updatedAt"]
+    },
+    "Holding": {
+      "title": "Holding",
+      "description": "A stock lot stored inside one of the user's investment or retirement accounts.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_-]+$" },
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_-]+$" },
+        "accountId": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_-]+$" },
+        "ticker": { "type": "string", "minLength": 1, "maxLength": 10, "pattern": "^[A-Z0-9.-]{1,10}$" },
+        "companyName": { "type": "string", "maxLength": 120 },
+        "quantity": { "type": "number" },
+        "purchasePrice": { "type": "number" },
+        "purchaseDate": { "type": "string", "minLength": 10, "maxLength": 10, "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$" },
+        "fees": { "type": "number" },
+        "notes": { "type": "string", "maxLength": 400 },
+        "idempotencyKey": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "ownerId", "accountId", "ticker", "companyName", "quantity", "purchasePrice", "purchaseDate", "fees", "notes", "idempotencyKey", "createdAt", "updatedAt"]
+    },
+    "FavoriteTicker": {
+      "title": "FavoriteTicker",
+      "description": "A ticker watched by the user for ongoing research.",
+      "type": "object",
+      "properties": {
+        "ticker": { "type": "string", "minLength": 1, "maxLength": 10, "pattern": "^[A-Z0-9.-]{1,10}$" },
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_-]+$" },
+        "companyName": { "type": "string", "maxLength": 120 },
+        "sector": { "type": "string", "maxLength": 80 },
+        "notes": { "type": "string", "maxLength": 300 },
+        "addedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ticker", "ownerId", "companyName", "sector", "notes", "addedAt"]
+    },
+    "PriceSnapshot": {
+      "title": "PriceSnapshot",
+      "description": "Stored market-data quote snapshot for auditability and historical comparison.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_-]+$" },
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_-]+$" },
+        "ticker": { "type": "string", "minLength": 1, "maxLength": 10, "pattern": "^[A-Z0-9.-]{1,10}$" },
+        "price": { "type": "number" },
+        "previousClose": { "type": "number" },
+        "changePercent": { "type": "number" },
+        "currency": { "type": "string", "maxLength": 8 },
+        "source": { "type": "string", "maxLength": 60 },
+        "status": { "type": "string", "enum": ["fresh", "stale", "unavailable"] },
+        "asOf": { "type": "string", "maxLength": 40 },
+        "recordedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "ownerId", "ticker", "price", "previousClose", "changePercent", "currency", "source", "status", "asOf", "recordedAt"]
+    },
+    "PortfolioAnalysis": {
+      "title": "PortfolioAnalysis",
+      "description": "Saved monthly or on-demand analysis produced by the Gemini portfolio agent.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_-]+$" },
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_-]+$" },
+        "periodKey": { "type": "string", "minLength": 7, "maxLength": 16 },
+        "triggerType": { "type": "string", "enum": ["monthly", "on_demand"] },
+        "model": { "type": "string", "maxLength": 64 },
+        "promptVersion": { "type": "string", "maxLength": 32 },
+        "idempotencyKey": { "type": "string", "maxLength": 128 },
+        "summary": { "type": "string", "maxLength": 4000 },
+        "performanceNotes": { "type": "string", "maxLength": 3000 },
+        "concentrationNotes": { "type": "string", "maxLength": 3000 },
+        "dataQualityNotes": { "type": "string", "maxLength": 2000 },
+        "recommendations": { "type": "array" },
+        "basisAndLimitations": { "type": "string", "maxLength": 2500 },
+        "metricsSnapshot": { "type": "object" },
+        "toolsUsed": { "type": "array" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "id",
+        "ownerId",
+        "periodKey",
+        "triggerType",
+        "model",
+        "promptVersion",
+        "idempotencyKey",
+        "summary",
+        "performanceNotes",
+        "concentrationNotes",
+        "dataQualityNotes",
+        "recommendations",
+        "basisAndLimitations",
+        "metricsSnapshot",
+        "toolsUsed",
+        "createdAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "UserProfile" },
+      "description": "Authenticated user's private profile and preferences."
+    },
+    "/users/{userId}/accounts/{accountId}": {
+      "schema": { "$ref": "Account" },
+      "description": "User-owned investment and retirement accounts."
+    },
+    "/users/{userId}/holdings/{holdingId}": {
+      "schema": { "$ref": "Holding" },
+      "description": "User-owned stock purchase lots referencing an account."
+    },
+    "/users/{userId}/favorites/{ticker}": {
+      "schema": { "$ref": "FavoriteTicker" },
+      "description": "User-owned watchlist of favorite tickers."
+    },
+    "/users/{userId}/priceHistory/{snapshotId}": {
+      "schema": { "$ref": "PriceSnapshot" },
+      "description": "Historical quote snapshots saved per user fetch."
+    },
+    "/users/{userId}/analyses/{analysisId}": {
+      "schema": { "$ref": "PortfolioAnalysis" },
+      "description": "Saved monthly and on-demand portfolio analyses generated by the agent."
+    }
+  }
+}

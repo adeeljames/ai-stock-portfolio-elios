@@ -1,0 +1,6 @@
+{
+  "name": "Meridian Portfolio Ledger",
+  "description": "Multi-account stock portfolio tracker with Google OAuth sign-in, live market data, deterministic position calculations, Gemini-powered monthly analysis agent, and Model Context Protocol integration.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
