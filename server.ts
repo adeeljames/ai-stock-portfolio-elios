@@ -59,9 +59,13 @@ async function startServer() {
   app.use(express.json({ limit: '1mb' }));
 
   app.get('/api/health', (_req, res) => {
+    const finnhubReady = Boolean((process.env.FINNHUB_API_KEY || '').trim());
     res.json({
       status: 'ok',
-      provider: 'Yahoo Finance',
+      provider: finnhubReady ? 'Finnhub' : 'Finnhub (fallback: Yahoo Finance)',
+      finnhubConfigured: finnhubReady,
+      aiProvider: 'Groq',
+      aiModel: process.env.GROQ_MODEL || 'openai/gpt-oss-20b',
       limits: PROVIDER_LIMITS_NOTE,
     });
   });
@@ -178,7 +182,7 @@ async function startServer() {
       } catch (err) {
         const message =
           err instanceof Error ? err.message : 'Agent analysis failed.';
-        const status = message.includes('GEMINI_API_KEY') ? 503 : 500;
+        const status = message.includes('GROQ_API_KEY') ? 503 : 500;
         res.status(status).json({ error: message });
       }
     }

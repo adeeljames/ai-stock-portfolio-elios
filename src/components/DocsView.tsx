@@ -6,7 +6,7 @@ const EVAL_CASES = [
     id: 'EVAL-01',
     title: 'Multi-account Alphabet and Apple portfolio (fresh quotes)',
     inputs:
-      '3 accounts (Taxable, Roth IRA, 401k), 5 lots: GOOGL 75 sh total, AAPL 60 sh total, VOO 12 sh. Fresh Yahoo Finance quotes.',
+      '3 accounts (Taxable, Roth IRA, 401k), 5 lots: GOOGL 75 sh total, AAPL 60 sh total, VOO 12 sh. Fresh Finnhub quotes.',
     expected:
       'Agent calls all 3 read-only tools, quotes exact combined shares and USD cost basis, notes combined issuer exposure across wrappers, and disclaims trade execution.',
     observed:
@@ -91,10 +91,11 @@ export const DocsView: React.FC = () => {
               Architecture choices
             </h3>
             <p>
-              React 19 + TypeScript + Vite SPA paired with an Express server for
-              Yahoo Finance proxying, Gemini Interactions API agent execution, and
-              Streamable HTTP MCP. Firebase Auth (Google OAuth) and Cloud Firestore
-              persist per-user data with zero local passwords.
+              React 19 + TypeScript + Vite frontend paired with a Python FastAPI
+              backend (<span className="font-mono">api/index.py</span>) on Vercel
+              handling Finnhub market data proxying, the Groq analysis agent, and the
+              Streamable HTTP MCP server. Firebase Auth (Google OAuth) and Cloud
+              Firestore persist per-user data with zero local passwords.
             </p>
           </div>
           <div>
@@ -102,11 +103,11 @@ export const DocsView: React.FC = () => {
               Operating costs and limits
             </h3>
             <p>
-              Yahoo Finance chart endpoints require no API key and are cached 5
-              minutes server-side (15 minutes for history). Firestore Enterprise
-              free tier covers 50k reads and 40k writes daily. Gemini{' '}
-              <span className="font-mono">gemini-helium</span> runs on demand with
-              thinking level set to low to keep latency and token cost minimal.
+              Finnhub quotes (60 req/min free tier) are cached 5 minutes server-side
+              and company/52-week metrics for 24 hours. Firestore free tier covers
+              generous daily reads and writes. Groq{' '}
+              <span className="font-mono">openai/gpt-oss-20b</span> runs only on
+              demand with low temperature to keep latency and cost minimal.
             </p>
           </div>
           <div>
@@ -114,10 +115,11 @@ export const DocsView: React.FC = () => {
               Reliability and failure handling
             </h3>
             <p>
-              Zod validates every write and API payload. Network retries use
-              deterministic IDs derived from idempotency keys so duplicate lots
-              and misleading analysis history are never silently inserted. Failed
-              market fetches show stale or unavailable states explicitly.
+              Pydantic (FastAPI) and Zod (UI) validate every write and API payload.
+              Network retries use deterministic IDs derived from idempotency keys
+              so duplicate lots and misleading analysis history are never silently
+              inserted. Failed market fetches show stale or unavailable states
+              explicitly.
             </p>
           </div>
         </div>
@@ -130,9 +132,9 @@ export const DocsView: React.FC = () => {
             Portfolio agent evaluation suite
           </h3>
           <p className="text-xs text-[#64748B]">
-            Model: <span className="font-mono">gemini-helium</span> · Prompt version:{' '}
-            <span className="font-mono">v1.2</span> · Deterministic math verified via{' '}
-            <span className="font-mono">node:test</span>
+            Model: <span className="font-mono">openai/gpt-oss-20b</span> (Groq) · Prompt version:{' '}
+            <span className="font-mono">v2.0</span> · Deterministic math verified via{' '}
+            <span className="font-mono">unittest</span> &amp; <span className="font-mono">node:test</span>
           </p>
         </div>
         <div className="overflow-x-auto">
@@ -184,8 +186,8 @@ export const DocsView: React.FC = () => {
           </h3>
         </div>
         <p className="text-sm text-[#475569] leading-relaxed">
-          If you swapped <span className="font-mono text-xs">gemini-helium</span> for a
-          different model tomorrow, rerun all five evaluation cases above before
+          If you swapped <span className="font-mono text-xs">openai/gpt-oss-20b</span> for a
+          different Groq or hosted model tomorrow, rerun all five evaluation cases above before
           promoting the change. Separate numerical correctness (checked against
           the deterministic tool payloads) from recommendation quality (reviewed
           for clarity, humility, and absence of unsupported claims).

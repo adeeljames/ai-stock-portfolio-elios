@@ -5,7 +5,7 @@ import {
   signOut,
   type User,
 } from 'firebase/auth';
-import { Menu, RefreshCw, Plus } from 'lucide-react';
+import { Menu, RefreshCw, Plus, ArrowLeft } from 'lucide-react';
 import {
   auth,
   googleProvider,
@@ -224,6 +224,20 @@ function PortfolioApp() {
     setAnalyses([]);
     setSampleMode(false);
     setActiveTab('overview');
+  };
+
+  const handleExitSample = () => {
+    setSampleMode(false);
+    setAccounts([]);
+    setHoldings([]);
+    setFavorites([]);
+    setAnalyses([]);
+    setActiveTab('overview');
+    if (typeof window !== 'undefined' && window.location.search.includes('autostart')) {
+      const url = new URL(window.location.href);
+      url.searchParams.delete('autostart');
+      window.history.replaceState({}, '', url.pathname + url.search + url.hash);
+    }
   };
 
   const handleRefreshQuotes = () => {
@@ -466,6 +480,7 @@ function PortfolioApp() {
         isSampleMode={isSampleMode}
         onSignOut={handleSignOut}
         onSignIn={handleSignIn}
+        onExitSample={handleExitSample}
         mobileOpen={mobileMenuOpen}
         onCloseMobile={() => setMobileMenuOpen(false)}
       />
@@ -491,6 +506,17 @@ function PortfolioApp() {
           </div>
 
           <div className="flex items-center gap-2.5 shrink-0">
+            {isSampleMode && (
+              <button
+                type="button"
+                onClick={handleExitSample}
+                aria-label="Back to home"
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-[#0F172A] bg-white border border-[#CBD5E1] rounded-md hover:bg-[#F1F5F9] transition-colors whitespace-nowrap"
+              >
+                <ArrowLeft className="w-3.5 h-3.5" />
+                <span>Home</span>
+              </button>
+            )}
             <button
               type="button"
               onClick={handleRefreshQuotes}
@@ -522,16 +548,26 @@ function PortfolioApp() {
         {isSampleMode && (
           <div className="bg-[#ECFDF5] border-b border-[#A7F3D0] px-4 sm:px-8 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs text-[#065F46]">
             <span>
-              Viewing fictional sample portfolio with live Yahoo Finance quotes.
-              Sign in with Google to save your holdings, run the Gemini agent, or connect MCP.
+              Viewing fictional sample portfolio with live Finnhub market quotes.
+              Sign in with Google to save your holdings, run the Groq agent, or connect MCP.
             </span>
-            <button
-              type="button"
-              onClick={handleSignIn}
-              className="font-semibold underline whitespace-nowrap"
-            >
-              Sign in with Google
-            </button>
+            <div className="flex items-center gap-3 shrink-0">
+              <button
+                type="button"
+                onClick={handleExitSample}
+                className="inline-flex items-center gap-1 px-2.5 py-1 font-medium text-[#065F46] bg-white border border-[#6EE7B7] rounded hover:bg-[#D1FAE5] transition-colors whitespace-nowrap"
+              >
+                <ArrowLeft className="w-3.5 h-3.5" />
+                <span>Back to home</span>
+              </button>
+              <button
+                type="button"
+                onClick={handleSignIn}
+                className="font-semibold underline whitespace-nowrap"
+              >
+                Sign in with Google
+              </button>
+            </div>
           </div>
         )}
 

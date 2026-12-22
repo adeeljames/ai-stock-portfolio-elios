@@ -45,8 +45,8 @@ export const AgentView: React.FC<AgentViewProps> = ({
           </h2>
           <p className="text-sm text-[#475569] mt-1 leading-relaxed">
             Runs on a monthly cadence with an on-demand review trigger. Powered by{' '}
-            <span className="font-mono text-xs text-[#0F172A]">gemini-helium</span>{' '}
-            calling verified server-side tools so every figure matches your deterministic ledger.
+            <span className="font-mono text-xs text-[#0F172A]">openai/gpt-oss-20b</span>{' '}
+            via Groq calling verified server-side tools so every figure matches your deterministic ledger.
           </p>
         </div>
 

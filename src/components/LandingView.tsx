@@ -53,7 +53,7 @@ export const LandingView: React.FC<LandingViewProps> = ({
             <p className="text-base text-[#475569] leading-relaxed max-w-xl mb-8">
               Track shares held across taxable brokerages, Roth IRAs, and 401(k)
               plans in one ledger. Every total is computed deterministically from
-              your recorded cost basis and live Yahoo Finance quotes, paired with
+              your recorded cost basis and live Finnhub quotes, paired with
               a monthly review agent and an authenticated MCP server.
             </p>
 
@@ -155,7 +155,7 @@ export const LandingView: React.FC<LandingViewProps> = ({
               </div>
               <div className="flex items-center gap-2">
                 <LineChart className="w-3.5 h-3.5 text-[#0B4F3B] shrink-0" />
-                <span>Live Yahoo Finance data</span>
+                <span>Live Finnhub quotes</span>
               </div>
               <div className="flex items-center gap-2">
                 <FileCheck2 className="w-3.5 h-3.5 text-[#0B4F3B] shrink-0" />

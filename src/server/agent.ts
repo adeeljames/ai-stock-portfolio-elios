@@ -1,4 +1,3 @@
-import { GoogleGenAI } from '@google/genai';
 import {
   computePortfolioMetrics,
   currentMonthKey,
@@ -11,84 +10,37 @@ import type {
   PortfolioAnalysis,
 } from '../types/portfolio.ts';
 
-export const AGENT_MODEL = 'gemini-helium';
-export const AGENT_PROMPT_VERSION = 'v1.2';
-
-const ai = new GoogleGenAI({
-  apiKey: process.env.GEMINI_API_KEY,
-  httpOptions: { headers: { 'User-Agent': 'aistudio-build' } },
-});
-
-const ANALYSIS_RESPONSE_SCHEMA = {
-  type: 'object',
-  properties: {
-    summary: {
-      type: 'string',
-      description: 'Concise 2-4 sentence portfolio summary citing exact verified metrics.',
-    },
-    performanceNotes: {
-      type: 'string',
-      description: 'Explanation of lot and combined-position unrealized gain/loss across accounts.',
-    },
-    concentrationNotes: {
-      type: 'string',
-      description: 'Single-ticker and account concentration findings grounded in computed weights.',
-    },
-    dataQualityNotes: {
-      type: 'string',
-      description: 'Explicit callout of any missing, stale, or after-hours quotes and what was excluded.',
-    },
-    recommendations: {
-      type: 'array',
-      items: {
-        type: 'object',
-        properties: {
-          title: { type: 'string' },
-          priority: { type: 'string', enum: ['high', 'medium', 'low'] },
-          action: { type: 'string' },
-          rationale: { type: 'string' },
-          basis: { type: 'string' },
-          limitations: { type: 'string' },
-        },
-        required: ['title', 'priority', 'action', 'rationale', 'basis', 'limitations'],
-      },
-    },
-    basisAndLimitations: {
-      type: 'string',
-      description: 'Plain-language summary of assumptions, limitations, and note that trade execution is excluded.',
-    },
-  },
-  required: [
-    'summary',
-    'performanceNotes',
-    'concentrationNotes',
-    'dataQualityNotes',
-    'recommendations',
-    'basisAndLimitations',
-  ],
-};
+const GROQ_API_URL = 'https://api.groq.com/openai/v1/chat/completions';
+export const AGENT_MODEL = process.env.GROQ_MODEL || 'openai/gpt-oss-20b';
+export const AGENT_PROMPT_VERSION = 'v2.0';
 
 const AGENT_TOOLS = [
   {
-    type: 'function' as const,
-    name: 'get_verified_portfolio_metrics',
-    description:
-      'Returns the deterministic USD portfolio totals, account breakdown, and combined ticker positions computed server-side.',
-    parameters: { type: 'object', properties: {} },
+    type: 'function',
+    function: {
+      name: 'get_verified_portfolio_metrics',
+      description:
+        'Returns the deterministic USD portfolio totals, account breakdown, and combined ticker positions computed server-side.',
+      parameters: { type: 'object', properties: {} },
+    },
   },
   {
-    type: 'function' as const,
-    name: 'get_concentration_analysis',
-    description:
-      'Returns single-ticker portfolio weights and flags positions above 25% (elevated) and 40% (high).',
-    parameters: { type: 'object', properties: {} },
+    type: 'function',
+    function: {
+      name: 'get_concentration_analysis',
+      description:
+        'Returns single-ticker portfolio weights and flags positions above 25% (elevated) and 40% (high).',
+      parameters: { type: 'object', properties: {} },
+    },
   },
   {
-    type: 'function' as const,
-    name: 'get_data_freshness_report',
-    description:
-      'Reports which tickers have fresh, stale, or unavailable market quotes and their exact timestamps.',
-    parameters: { type: 'object', properties: {} },
+    type: 'function',
+    function: {
+      name: 'get_data_freshness_report',
+      description:
+        'Reports which tickers have fresh, stale, or unavailable market quotes and their exact timestamps.',
+      parameters: { type: 'object', properties: {} },
+    },
   },
 ];
 
@@ -100,7 +52,48 @@ Follow these strict rules:
 4. Always flag missing, stale, or after-hours quotes explicitly and explain which lots were excluded from market value.
 5. Every recommendation must include a concrete basis (tied to the verified data) and clear limitations (e.g., excludes taxes, dividends, outside assets, and personal risk tolerance).
 6. State clearly that trade execution and licensed financial advice are outside this application.
-7. Return valid JSON matching the requested schema.`;
+7. Return ONLY valid JSON matching this schema:
+{
+  "summary": "string",
+  "performanceNotes": "string",
+  "concentrationNotes": "string",
+  "dataQualityNotes": "string",
+  "recommendations": [
+    {
+      "title": "string",
+      "priority": "high | medium | low",
+      "action": "string",
+      "rationale": "string",
+      "basis": "string",
+      "limitations": "string"
+    }
+  ],
+  "basisAndLimitations": "string"
+}`;
+
+function extractJsonObject(raw: string): any {
+  let text = raw.trim();
+  if (text.startsWith('```')) {
+    text = text.replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/, '');
+  }
+  return JSON.parse(text.trim());
+}
+
+async function callGroq(apiKey: string, payload: Record<string, unknown>): Promise<any> {
+  const resp = await fetch(GROQ_API_URL, {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${apiKey}`,
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify(payload),
+  });
+  if (!resp.ok) {
+    const errText = await resp.text();
+    throw new Error(`Groq API error (${resp.status}): ${errText.slice(0, 300)}`);
+  }
+  return resp.json();
+}
 
 export async function runPortfolioAgentAnalysis(params: {
   ownerId: string;
@@ -110,9 +103,11 @@ export async function runPortfolioAgentAnalysis(params: {
   triggerType: 'monthly' | 'on_demand';
   idempotencyKey?: string;
 }): Promise<PortfolioAnalysis> {
-  if (!process.env.GEMINI_API_KEY) {
+  const apiKey = (process.env.GROQ_API_KEY || '').trim();
+  const model = (process.env.GROQ_MODEL || AGENT_MODEL).trim() || 'openai/gpt-oss-20b';
+  if (!apiKey) {
     throw new Error(
-      'GEMINI_API_KEY is not configured on the server. Add it in Settings > Secrets to run the analysis agent.'
+      'GROQ_API_KEY is not configured on the server. Add it in Vercel Environment Variables (or Settings > Secrets) to run the analysis agent.'
     );
   }
 
@@ -197,61 +192,53 @@ export async function runPortfolioAgentAnalysis(params: {
 Use get_verified_portfolio_metrics, get_concentration_analysis, and get_data_freshness_report before writing your final structured JSON analysis.
 If the portfolio has zero holdings, explain clearly that no recommendations can be made yet and guide the user to add accounts and holdings first.`;
 
-  const turn1 = await ai.interactions.create({
-    model: AGENT_MODEL,
-    input: userPrompt,
-    system_instruction: SYSTEM_INSTRUCTION,
+  const messages: Array<Record<string, unknown>> = [
+    { role: 'system', content: SYSTEM_INSTRUCTION },
+    { role: 'user', content: userPrompt },
+  ];
+
+  const turn1 = await callGroq(apiKey, {
+    model,
+    messages,
     tools: AGENT_TOOLS,
-    store: false,
-    generation_config: { thinking_level: 'low' },
+    tool_choice: 'auto',
+    temperature: 0.2,
   });
 
-  const functionCalls = (turn1.steps ?? []).filter(
-    (step): step is Extract<typeof step, { type: 'function_call' }> =>
-      step.type === 'function_call'
-  );
+  const assistantMsg = turn1?.choices?.[0]?.message || {};
+  const toolCalls: any[] = Array.isArray(assistantMsg.tool_calls)
+    ? assistantMsg.tool_calls
+    : [];
+  let rawOutput = String(assistantMsg.content || '');
 
-  let finalText = turn1.output_text || '';
+  if (toolCalls.length > 0) {
+    messages.push(assistantMsg);
+    for (const call of toolCalls) {
+      const fnName = String(call?.function?.name || '');
+      if (fnName) toolsUsed.add(fnName);
+      const output = toolPayloads[fnName] ?? { error: `Unknown tool: ${fnName}` };
+      messages.push({
+        role: 'tool',
+        tool_call_id: call.id || fnName,
+        content: JSON.stringify(output),
+      });
+    }
 
-  if (functionCalls.length > 0) {
-    const resultSteps = functionCalls.map((call) => {
-      toolsUsed.add(call.name);
-      const output = toolPayloads[call.name] ?? { error: `Unknown tool: ${call.name}` };
-      return {
-        type: 'function_result' as const,
-        call_id: call.id,
-        name: call.name,
-        result: JSON.stringify(output),
-      };
+    const turn2 = await callGroq(apiKey, {
+      model,
+      messages,
+      temperature: 0.2,
+      response_format: { type: 'json_object' },
     });
-
-    const turn2 = await ai.interactions.create({
-      model: AGENT_MODEL,
-      input: [
-        { type: 'user_input', content: [{ type: 'text', text: userPrompt }] },
-        ...(turn1.steps ?? []),
-        ...resultSteps,
-      ],
-      system_instruction: SYSTEM_INSTRUCTION,
-      tools: AGENT_TOOLS,
-      store: false,
-      response_format: {
-        type: 'text',
-        mime_type: 'application/json',
-        schema: ANALYSIS_RESPONSE_SCHEMA,
-      },
-      generation_config: { thinking_level: 'low' },
-    });
-
-    finalText = turn2.output_text || '';
+    rawOutput = String(turn2?.choices?.[0]?.message?.content || '');
   }
 
   let parsed: any;
   try {
-    parsed = JSON.parse(finalText.trim());
+    parsed = extractJsonObject(rawOutput);
   } catch {
     throw new Error(
-      'The analysis agent returned an unexpected response format. Please retry the run.'
+      'The Groq analysis agent returned an unexpected response format. Please retry the run.'
     );
   }
 
@@ -274,7 +261,7 @@ If the portfolio has zero holdings, explain clearly that no recommendations can 
     ownerId: params.ownerId,
     periodKey,
     triggerType: params.triggerType,
-    model: AGENT_MODEL,
+    model,
     promptVersion: AGENT_PROMPT_VERSION,
     idempotencyKey,
     summary: String(parsed.summary || '').slice(0, 4000),

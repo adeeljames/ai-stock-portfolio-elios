@@ -304,43 +304,182 @@ function currentMonthKey(date = /* @__PURE__ */ new Date()) {
 
 // src/server/marketData.ts
 var QUOTE_TTL_MS = 5 * 60 * 1e3;
+var PROFILE_TTL_MS = 24 * 60 * 60 * 1e3;
 var HISTORY_TTL_MS = 15 * 60 * 1e3;
 var STALE_THRESHOLD_MINUTES = 20;
+var FINNHUB_BASE_URL = "https://finnhub.io/api/v1";
 var quoteCache = /* @__PURE__ */ new Map();
+var metaCache = /* @__PURE__ */ new Map();
 var historyCache = /* @__PURE__ */ new Map();
-var PROVIDER_LIMITS_NOTE = "Live quotes come from Yahoo Finance public chart API, cached for 5 minutes server-side (15 minutes for history). No API key is needed, but rapid burst requests may be rate-limited (HTTP 429). Quotes older than 20 minutes or fetched outside regular exchange hours are flagged as stale rather than replaced with fabricated numbers.";
+var COMMON_ETF_NAMES = {
+  VOO: "Vanguard S&P 500 ETF",
+  VTI: "Vanguard Total Stock Market ETF",
+  SPY: "SPDR S&P 500 ETF Trust",
+  QQQ: "Invesco QQQ Trust",
+  IVV: "iShares Core S&P 500 ETF",
+  SCHD: "Schwab U.S. Dividend Equity ETF"
+};
+var PROVIDER_LIMITS_NOTE = "Live quotes use Finnhub (when FINNHUB_API_KEY is configured), cached 5 minutes server-side to stay within the 60 requests/minute free tier. Company profiles and 52-week ranges are cached 24 hours. Quotes older than 20 minutes or outside regular hours are flagged stale rather than replaced with fabricated prices. Yahoo Finance is used only as a fallback if Finnhub is unavailable or when Finnhub free tier restricts historical candles.";
 var USER_AGENT = "Mozilla/5.0 (compatible; MeridianPortfolioLedger/1.0; +https://github.com)";
+function getFinnhubKey() {
+  return (process.env.FINNHUB_API_KEY || "").trim();
+}
 function round22(n) {
   if (n === null || n === void 0 || !Number.isFinite(n)) return null;
   return Math.round(n * 100) / 100;
+}
+async function fetchJsonWithTimeout(url, headers = {}, timeoutMs = 8e3) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    return await fetch(url, { headers, signal: controller.signal });
+  } finally {
+    clearTimeout(timer);
+  }
+}
+async function fetchFinnhubMeta(ticker, apiKey) {
+  const now = Date.now();
+  const cached = metaCache.get(ticker);
+  if (cached && cached.expiresAt > now) {
+    return cached.value;
+  }
+  const meta = {
+    companyName: COMMON_ETF_NAMES[ticker] || ticker,
+    currency: "USD",
+    exchange: "",
+    fiftyTwoWeekHigh: null,
+    fiftyTwoWeekLow: null
+  };
+  const [profResult, metricResult] = await Promise.allSettled([
+    fetchJsonWithTimeout(
+      `${FINNHUB_BASE_URL}/stock/profile2?symbol=${encodeURIComponent(ticker)}&token=${encodeURIComponent(apiKey)}`,
+      { Accept: "application/json" }
+    ),
+    fetchJsonWithTimeout(
+      `${FINNHUB_BASE_URL}/stock/metric?symbol=${encodeURIComponent(ticker)}&metric=all&token=${encodeURIComponent(apiKey)}`,
+      { Accept: "application/json" }
+    )
+  ]);
+  if (profResult.status === "fulfilled" && profResult.value.ok) {
+    const prof = await profResult.value.json();
+    if (prof && typeof prof.name === "string" && prof.name.trim()) {
+      meta.companyName = prof.name.trim();
+      meta.currency = String(prof.currency || "USD");
+      meta.exchange = String(prof.exchange || "");
+    }
+  }
+  if (metricResult.status === "fulfilled" && metricResult.value.ok) {
+    const json = await metricResult.value.json();
+    const m = json?.metric;
+    if (m && typeof m === "object") {
+      meta.fiftyTwoWeekHigh = round22(Number(m["52WeekHigh"]));
+      meta.fiftyTwoWeekLow = round22(Number(m["52WeekLow"]));
+    }
+  }
+  metaCache.set(ticker, { value: meta, expiresAt: now + PROFILE_TTL_MS });
+  return meta;
+}
+async function fetchFinnhubQuote(ticker, apiKey, fetchedAt) {
+  const now = Date.now();
+  const resp = await fetchJsonWithTimeout(
+    `${FINNHUB_BASE_URL}/quote?symbol=${encodeURIComponent(ticker)}&token=${encodeURIComponent(apiKey)}`,
+    { Accept: "application/json" }
+  );
+  if (resp.status === 429) {
+    throw new Error("Finnhub rate limit reached (HTTP 429)");
+  }
+  if (!resp.ok) {
+    throw new Error(`Finnhub returned HTTP ${resp.status}`);
+  }
+  const q = await resp.json();
+  const price = round22(typeof q?.c === "number" ? q.c : null);
+  if (price === null || price <= 0) {
+    throw new Error(`Finnhub returned no active price for ${ticker}`);
+  }
+  const meta = await fetchFinnhubMeta(ticker, apiKey);
+  const previousClose = round22(typeof q?.pc === "number" ? q.pc : null);
+  const change = typeof q?.d === "number" ? round22(q.d) : previousClose !== null ? round22(price - previousClose) : null;
+  const changePercent = typeof q?.dp === "number" ? round22(q.dp) : previousClose !== null && previousClose > 0 && change !== null ? round22(change / previousClose * 100) : null;
+  const marketTimeMs = typeof q?.t === "number" && q.t > 0 ? q.t * 1e3 : now;
+  const ageMinutes = Math.max(0, Math.round((now - marketTimeMs) / 6e4));
+  const status = ageMinutes > STALE_THRESHOLD_MINUTES ? "stale" : "fresh";
+  return {
+    ticker,
+    companyName: meta.companyName,
+    price,
+    previousClose,
+    change,
+    changePercent,
+    currency: meta.currency,
+    exchange: meta.exchange || "US Market",
+    marketState: status === "fresh" ? "REGULAR" : "CLOSED",
+    fiftyTwoWeekHigh: meta.fiftyTwoWeekHigh,
+    fiftyTwoWeekLow: meta.fiftyTwoWeekLow,
+    dayHigh: round22(typeof q?.h === "number" ? q.h : null),
+    dayLow: round22(typeof q?.l === "number" ? q.l : null),
+    volume: null,
+    source: "Finnhub",
+    status,
+    asOf: new Date(marketTimeMs).toISOString(),
+    fetchedAt,
+    ageMinutes
+  };
 }
 async function fetchYahooChart(symbol, range = "5d", interval = "1d") {
   const safeSymbol = encodeURIComponent(symbol);
   const url = `https://query1.finance.yahoo.com/v8/finance/chart/${safeSymbol}?range=${encodeURIComponent(
     range
   )}&interval=${encodeURIComponent(interval)}`;
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 8e3);
-  try {
-    const resp = await fetch(url, {
-      headers: {
-        "User-Agent": USER_AGENT,
-        Accept: "application/json"
-      },
-      signal: controller.signal
-    });
-    if (!resp.ok) {
-      throw new Error(`Market provider returned HTTP ${resp.status}`);
-    }
-    const json = await resp.json();
-    const result = json?.chart?.result?.[0];
-    if (!result || !result.meta) {
-      throw new Error(`No market data returned for ${symbol}`);
-    }
-    return result;
-  } finally {
-    clearTimeout(timer);
+  const resp = await fetchJsonWithTimeout(url, {
+    "User-Agent": USER_AGENT,
+    Accept: "application/json"
+  });
+  if (!resp.ok) {
+    throw new Error(`Yahoo Finance returned HTTP ${resp.status}`);
   }
+  const json = await resp.json();
+  const result = json?.chart?.result?.[0];
+  if (!result || !result.meta) {
+    throw new Error(`No market data returned for ${symbol}`);
+  }
+  return result;
+}
+async function fetchYahooQuote(ticker, fetchedAt) {
+  const now = Date.now();
+  const result = await fetchYahooChart(ticker, "5d", "1d");
+  const meta = result.meta;
+  const price = round22(meta.regularMarketPrice);
+  const previousClose = round22(meta.chartPreviousClose ?? meta.previousClose);
+  if (price === null) {
+    throw new Error(`Quote price missing for ${ticker}`);
+  }
+  const change = previousClose !== null ? round22(price - previousClose) : null;
+  const changePercent = previousClose !== null && previousClose > 0 && change !== null ? round22(change / previousClose * 100) : null;
+  const marketTimeMs = meta.regularMarketTime ? Number(meta.regularMarketTime) * 1e3 : now;
+  const ageMinutes = Math.max(0, Math.round((now - marketTimeMs) / 6e4));
+  const marketState = String(meta.marketState || "REGULAR").toUpperCase();
+  const status = ageMinutes > STALE_THRESHOLD_MINUTES || marketState !== "REGULAR" ? "stale" : "fresh";
+  return {
+    ticker,
+    companyName: String(meta.longName || meta.shortName || ticker),
+    price,
+    previousClose,
+    change,
+    changePercent,
+    currency: String(meta.currency || "USD"),
+    exchange: String(meta.fullExchangeName || meta.exchangeName || ""),
+    marketState,
+    fiftyTwoWeekHigh: round22(meta.fiftyTwoWeekHigh),
+    fiftyTwoWeekLow: round22(meta.fiftyTwoWeekLow),
+    dayHigh: round22(meta.regularMarketDayHigh),
+    dayLow: round22(meta.regularMarketDayLow),
+    volume: typeof meta.regularMarketVolume === "number" ? meta.regularMarketVolume : null,
+    source: "Yahoo Finance",
+    status,
+    asOf: new Date(marketTimeMs).toISOString(),
+    fetchedAt,
+    ageMinutes
+  };
 }
 async function fetchQuote(rawTicker, forceRefresh = false) {
   const ticker = normalizeTicker(rawTicker);
@@ -374,76 +513,56 @@ async function fetchQuote(rawTicker, forceRefresh = false) {
   if (!forceRefresh && cached && cached.expiresAt > now) {
     return cached.value;
   }
-  try {
-    const result = await fetchYahooChart(ticker, "5d", "1d");
-    const meta = result.meta;
-    const price = round22(meta.regularMarketPrice);
-    const previousClose = round22(meta.chartPreviousClose ?? meta.previousClose);
-    if (price === null) {
-      throw new Error(`Quote price missing for ${ticker}`);
+  const apiKey = getFinnhubKey();
+  const errors = [];
+  if (apiKey) {
+    try {
+      const quote = await fetchFinnhubQuote(ticker, apiKey, fetchedAt);
+      quoteCache.set(ticker, { value: quote, expiresAt: now + QUOTE_TTL_MS });
+      return quote;
+    } catch (err) {
+      errors.push(err instanceof Error ? err.message : "Finnhub error");
     }
-    const change = previousClose !== null ? round22(price - previousClose) : null;
-    const changePercent = previousClose !== null && previousClose > 0 && change !== null ? round22(change / previousClose * 100) : null;
-    const marketTimeMs = meta.regularMarketTime ? Number(meta.regularMarketTime) * 1e3 : now;
-    const ageMinutes = Math.max(0, Math.round((now - marketTimeMs) / 6e4));
-    const marketState = String(meta.marketState || "REGULAR").toUpperCase();
-    const status = ageMinutes > STALE_THRESHOLD_MINUTES || marketState !== "REGULAR" ? "stale" : "fresh";
-    const quote = {
-      ticker,
-      companyName: String(meta.longName || meta.shortName || ticker),
-      price,
-      previousClose,
-      change,
-      changePercent,
-      currency: String(meta.currency || "USD"),
-      exchange: String(meta.fullExchangeName || meta.exchangeName || ""),
-      marketState,
-      fiftyTwoWeekHigh: round22(meta.fiftyTwoWeekHigh),
-      fiftyTwoWeekLow: round22(meta.fiftyTwoWeekLow),
-      dayHigh: round22(meta.regularMarketDayHigh),
-      dayLow: round22(meta.regularMarketDayLow),
-      volume: typeof meta.regularMarketVolume === "number" ? meta.regularMarketVolume : null,
-      source: "Yahoo Finance",
-      status,
-      asOf: new Date(marketTimeMs).toISOString(),
-      fetchedAt,
-      ageMinutes
-    };
+  } else {
+    errors.push("FINNHUB_API_KEY not set");
+  }
+  try {
+    const quote = await fetchYahooQuote(ticker, fetchedAt);
     quoteCache.set(ticker, { value: quote, expiresAt: now + QUOTE_TTL_MS });
     return quote;
   } catch (err) {
-    if (cached && cached.value.price !== null) {
-      const staleQuote = {
-        ...cached.value,
-        status: "stale",
-        fetchedAt,
-        errorMessage: "Live refresh failed; displaying last cached quote. Check provider limits."
-      };
-      return staleQuote;
-    }
+    errors.push(err instanceof Error ? err.message : "Yahoo Finance error");
+  }
+  if (cached && cached.value.price !== null) {
     return {
-      ticker,
-      companyName: ticker,
-      price: null,
-      previousClose: null,
-      change: null,
-      changePercent: null,
-      currency: "USD",
-      exchange: "",
-      marketState: "UNAVAILABLE",
-      fiftyTwoWeekHigh: null,
-      fiftyTwoWeekLow: null,
-      dayHigh: null,
-      dayLow: null,
-      volume: null,
-      source: "Yahoo Finance",
-      status: "unavailable",
-      asOf: fetchedAt,
+      ...cached.value,
+      status: "stale",
       fetchedAt,
-      ageMinutes: null,
-      errorMessage: err instanceof Error ? `Quote unavailable (${err.message}).` : "Quote provider temporarily unavailable."
+      errorMessage: "Live refresh failed; displaying last cached quote. Check provider limits."
     };
   }
+  return {
+    ticker,
+    companyName: ticker,
+    price: null,
+    previousClose: null,
+    change: null,
+    changePercent: null,
+    currency: "USD",
+    exchange: "",
+    marketState: "UNAVAILABLE",
+    fiftyTwoWeekHigh: null,
+    fiftyTwoWeekLow: null,
+    dayHigh: null,
+    dayLow: null,
+    volume: null,
+    source: apiKey ? "Finnhub" : "Yahoo Finance",
+    status: "unavailable",
+    asOf: fetchedAt,
+    fetchedAt,
+    ageMinutes: null,
+    errorMessage: `Quote unavailable (${errors.join("; ")}).`
+  };
 }
 async function fetchQuotesBatch(tickers, forceRefresh = false) {
   const unique = Array.from(
@@ -458,24 +577,86 @@ async function fetchQuotesBatch(tickers, forceRefresh = false) {
   }
   return map;
 }
-var VALID_RANGES = /* @__PURE__ */ new Set(["1mo", "3mo", "6mo", "1y", "2y"]);
+var VALID_RANGES = {
+  "1mo": 30,
+  "3mo": 90,
+  "6mo": 180,
+  "1y": 365,
+  "2y": 730
+};
+async function fetchFinnhubHistory(ticker, days, apiKey) {
+  const toTs = Math.floor(Date.now() / 1e3);
+  const fromTs = toTs - days * 86400;
+  const resolution = days > 365 ? "W" : "D";
+  const resp = await fetchJsonWithTimeout(
+    `${FINNHUB_BASE_URL}/stock/candle?symbol=${encodeURIComponent(
+      ticker
+    )}&resolution=${resolution}&from=${fromTs}&to=${toTs}&token=${encodeURIComponent(apiKey)}`,
+    { Accept: "application/json" }
+  );
+  if (!resp.ok) {
+    throw new Error(`Finnhub candles returned HTTP ${resp.status}`);
+  }
+  const data = await resp.json();
+  if (data?.s !== "ok") {
+    throw new Error("Finnhub candles unavailable on current plan");
+  }
+  const timestamps = Array.isArray(data.t) ? data.t : [];
+  const closes = Array.isArray(data.c) ? data.c : [];
+  const highs = Array.isArray(data.h) ? data.h : [];
+  const lows = Array.isArray(data.l) ? data.l : [];
+  const volumes = Array.isArray(data.v) ? data.v : [];
+  const points = [];
+  for (let i = 0; i < timestamps.length; i++) {
+    const close = round22(closes[i]);
+    if (close === null) continue;
+    points.push({
+      date: new Date(timestamps[i] * 1e3).toISOString().slice(0, 10),
+      close,
+      high: round22(highs[i]) ?? void 0,
+      low: round22(lows[i]) ?? void 0,
+      volume: typeof volumes[i] === "number" ? volumes[i] : void 0
+    });
+  }
+  return points;
+}
 async function fetchHistory(rawTicker, rawRange = "6mo") {
   const ticker = normalizeTicker(rawTicker);
-  const range = VALID_RANGES.has(rawRange) ? rawRange : "6mo";
+  const range = VALID_RANGES[rawRange] ? rawRange : "6mo";
+  const days = VALID_RANGES[range];
   const cacheKey = `${ticker}:${range}`;
   const now = Date.now();
   if (!isValidTickerSymbol(ticker)) {
     return {
       ticker,
       range,
-      source: "Yahoo Finance",
+      source: "Finnhub",
       points: [],
       error: "Invalid ticker symbol."
     };
   }
   const cached = historyCache.get(cacheKey);
   if (cached && cached.expiresAt > now) {
-    return { ticker, range, source: "Yahoo Finance (cached)", points: cached.value };
+    return {
+      ticker,
+      range,
+      source: `${cached.value.source} (cached)`,
+      points: cached.value.points
+    };
+  }
+  const apiKey = getFinnhubKey();
+  if (apiKey) {
+    try {
+      const points = await fetchFinnhubHistory(ticker, days, apiKey);
+      if (points.length > 0) {
+        historyCache.set(cacheKey, {
+          value: { points, source: "Finnhub" },
+          expiresAt: now + HISTORY_TTL_MS
+        });
+        return { ticker, range, source: "Finnhub", points };
+      }
+    } catch {
+    }
   }
   try {
     const interval = range === "2y" ? "1wk" : "1d";
@@ -500,7 +681,7 @@ async function fetchHistory(rawTicker, rawRange = "6mo") {
       });
     }
     historyCache.set(cacheKey, {
-      value: points,
+      value: { points, source: "Yahoo Finance" },
       expiresAt: now + HISTORY_TTL_MS
     });
     return { ticker, range, source: "Yahoo Finance", points };
@@ -508,25 +689,54 @@ async function fetchHistory(rawTicker, rawRange = "6mo") {
     return {
       ticker,
       range,
-      source: "Yahoo Finance",
+      source: apiKey ? "Finnhub" : "Yahoo Finance",
       points: [],
-      error: err instanceof Error ? `Price history unavailable (${err.message}).` : "Price history unavailable."
+      error: err instanceof Error ? `Price history unavailable (${err.message}). Finnhub free tier restricts historical candles.` : "Price history unavailable."
     };
   }
 }
 async function searchTickers(query) {
   const cleaned = query.trim();
   if (cleaned.length < 1 || cleaned.length > 30) return [];
+  const apiKey = getFinnhubKey();
+  if (apiKey) {
+    try {
+      const resp = await fetchJsonWithTimeout(
+        `${FINNHUB_BASE_URL}/search?q=${encodeURIComponent(cleaned)}&token=${encodeURIComponent(apiKey)}`,
+        { Accept: "application/json" },
+        6e3
+      );
+      if (resp.ok) {
+        const data = await resp.json();
+        const items = Array.isArray(data?.result) ? data.result : [];
+        const sorted = [...items].sort((a, b) => {
+          const ad = String(a?.symbol || "").includes(".") ? 1 : 0;
+          const bd = String(b?.symbol || "").includes(".") ? 1 : 0;
+          return ad - bd;
+        });
+        const mapped = sorted.filter((item) => item?.symbol && isValidTickerSymbol(String(item.symbol))).slice(0, 6).map((item) => {
+          const sym = String(item.symbol);
+          return {
+            ticker: normalizeTicker(sym),
+            companyName: String(item.description || sym),
+            exchange: sym.includes(".") ? "International" : "US Market",
+            sector: String(item.type || "Equity")
+          };
+        });
+        if (mapped.length > 0) return mapped;
+      }
+    } catch {
+    }
+  }
   const url = `https://query1.finance.yahoo.com/v1/finance/search?q=${encodeURIComponent(
     cleaned
   )}&quotesCount=6&newsCount=0`;
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 6e3);
   try {
-    const resp = await fetch(url, {
-      headers: { "User-Agent": USER_AGENT, Accept: "application/json" },
-      signal: controller.signal
-    });
+    const resp = await fetchJsonWithTimeout(
+      url,
+      { "User-Agent": USER_AGENT, Accept: "application/json" },
+      6e3
+    );
     if (!resp.ok) return [];
     const data = await resp.json();
     const quotes = Array.isArray(data?.quotes) ? data.quotes : [];
@@ -538,85 +748,37 @@ async function searchTickers(query) {
     }));
   } catch {
     return [];
-  } finally {
-    clearTimeout(timer);
   }
 }
 
 // src/server/agent.ts
-import { GoogleGenAI } from "@google/genai";
-var AGENT_MODEL = "gemini-helium";
-var AGENT_PROMPT_VERSION = "v1.2";
-var ai = new GoogleGenAI({
-  apiKey: process.env.GEMINI_API_KEY,
-  httpOptions: { headers: { "User-Agent": "aistudio-build" } }
-});
-var ANALYSIS_RESPONSE_SCHEMA = {
-  type: "object",
-  properties: {
-    summary: {
-      type: "string",
-      description: "Concise 2-4 sentence portfolio summary citing exact verified metrics."
-    },
-    performanceNotes: {
-      type: "string",
-      description: "Explanation of lot and combined-position unrealized gain/loss across accounts."
-    },
-    concentrationNotes: {
-      type: "string",
-      description: "Single-ticker and account concentration findings grounded in computed weights."
-    },
-    dataQualityNotes: {
-      type: "string",
-      description: "Explicit callout of any missing, stale, or after-hours quotes and what was excluded."
-    },
-    recommendations: {
-      type: "array",
-      items: {
-        type: "object",
-        properties: {
-          title: { type: "string" },
-          priority: { type: "string", enum: ["high", "medium", "low"] },
-          action: { type: "string" },
-          rationale: { type: "string" },
-          basis: { type: "string" },
-          limitations: { type: "string" }
-        },
-        required: ["title", "priority", "action", "rationale", "basis", "limitations"]
-      }
-    },
-    basisAndLimitations: {
-      type: "string",
-      description: "Plain-language summary of assumptions, limitations, and note that trade execution is excluded."
-    }
-  },
-  required: [
-    "summary",
-    "performanceNotes",
-    "concentrationNotes",
-    "dataQualityNotes",
-    "recommendations",
-    "basisAndLimitations"
-  ]
-};
+var GROQ_API_URL = "https://api.groq.com/openai/v1/chat/completions";
+var AGENT_MODEL = process.env.GROQ_MODEL || "openai/gpt-oss-20b";
+var AGENT_PROMPT_VERSION = "v2.0";
 var AGENT_TOOLS = [
   {
     type: "function",
-    name: "get_verified_portfolio_metrics",
-    description: "Returns the deterministic USD portfolio totals, account breakdown, and combined ticker positions computed server-side.",
-    parameters: { type: "object", properties: {} }
+    function: {
+      name: "get_verified_portfolio_metrics",
+      description: "Returns the deterministic USD portfolio totals, account breakdown, and combined ticker positions computed server-side.",
+      parameters: { type: "object", properties: {} }
+    }
   },
   {
     type: "function",
-    name: "get_concentration_analysis",
-    description: "Returns single-ticker portfolio weights and flags positions above 25% (elevated) and 40% (high).",
-    parameters: { type: "object", properties: {} }
+    function: {
+      name: "get_concentration_analysis",
+      description: "Returns single-ticker portfolio weights and flags positions above 25% (elevated) and 40% (high).",
+      parameters: { type: "object", properties: {} }
+    }
   },
   {
     type: "function",
-    name: "get_data_freshness_report",
-    description: "Reports which tickers have fresh, stale, or unavailable market quotes and their exact timestamps.",
-    parameters: { type: "object", properties: {} }
+    function: {
+      name: "get_data_freshness_report",
+      description: "Reports which tickers have fresh, stale, or unavailable market quotes and their exact timestamps.",
+      parameters: { type: "object", properties: {} }
+    }
   }
 ];
 var SYSTEM_INSTRUCTION = `You are a careful portfolio analysis assistant inside Meridian Portfolio Ledger.
@@ -627,11 +789,52 @@ Follow these strict rules:
 4. Always flag missing, stale, or after-hours quotes explicitly and explain which lots were excluded from market value.
 5. Every recommendation must include a concrete basis (tied to the verified data) and clear limitations (e.g., excludes taxes, dividends, outside assets, and personal risk tolerance).
 6. State clearly that trade execution and licensed financial advice are outside this application.
-7. Return valid JSON matching the requested schema.`;
+7. Return ONLY valid JSON matching this schema:
+{
+  "summary": "string",
+  "performanceNotes": "string",
+  "concentrationNotes": "string",
+  "dataQualityNotes": "string",
+  "recommendations": [
+    {
+      "title": "string",
+      "priority": "high | medium | low",
+      "action": "string",
+      "rationale": "string",
+      "basis": "string",
+      "limitations": "string"
+    }
+  ],
+  "basisAndLimitations": "string"
+}`;
+function extractJsonObject(raw) {
+  let text = raw.trim();
+  if (text.startsWith("```")) {
+    text = text.replace(/^```(?:json)?\s*/i, "").replace(/\s*```$/, "");
+  }
+  return JSON.parse(text.trim());
+}
+async function callGroq(apiKey, payload) {
+  const resp = await fetch(GROQ_API_URL, {
+    method: "POST",
+    headers: {
+      Authorization: `Bearer ${apiKey}`,
+      "Content-Type": "application/json"
+    },
+    body: JSON.stringify(payload)
+  });
+  if (!resp.ok) {
+    const errText = await resp.text();
+    throw new Error(`Groq API error (${resp.status}): ${errText.slice(0, 300)}`);
+  }
+  return resp.json();
+}
 async function runPortfolioAgentAnalysis(params) {
-  if (!process.env.GEMINI_API_KEY) {
+  const apiKey = (process.env.GROQ_API_KEY || "").trim();
+  const model = (process.env.GROQ_MODEL || AGENT_MODEL).trim() || "openai/gpt-oss-20b";
+  if (!apiKey) {
     throw new Error(
-      "GEMINI_API_KEY is not configured on the server. Add it in Settings > Secrets to run the analysis agent."
+      "GROQ_API_KEY is not configured on the server. Add it in Vercel Environment Variables (or Settings > Secrets) to run the analysis agent."
     );
   }
   const metrics = computePortfolioMetrics(
@@ -707,54 +910,46 @@ async function runPortfolioAgentAnalysis(params) {
   const userPrompt = `Analyze this user's portfolio for period ${periodKey} (trigger: ${params.triggerType}).
 Use get_verified_portfolio_metrics, get_concentration_analysis, and get_data_freshness_report before writing your final structured JSON analysis.
 If the portfolio has zero holdings, explain clearly that no recommendations can be made yet and guide the user to add accounts and holdings first.`;
-  const turn1 = await ai.interactions.create({
-    model: AGENT_MODEL,
-    input: userPrompt,
-    system_instruction: SYSTEM_INSTRUCTION,
+  const messages = [
+    { role: "system", content: SYSTEM_INSTRUCTION },
+    { role: "user", content: userPrompt }
+  ];
+  const turn1 = await callGroq(apiKey, {
+    model,
+    messages,
     tools: AGENT_TOOLS,
-    store: false,
-    generation_config: { thinking_level: "low" }
+    tool_choice: "auto",
+    temperature: 0.2
   });
-  const functionCalls = (turn1.steps ?? []).filter(
-    (step) => step.type === "function_call"
-  );
-  let finalText = turn1.output_text || "";
-  if (functionCalls.length > 0) {
-    const resultSteps = functionCalls.map((call) => {
-      toolsUsed.add(call.name);
-      const output = toolPayloads[call.name] ?? { error: `Unknown tool: ${call.name}` };
-      return {
-        type: "function_result",
-        call_id: call.id,
-        name: call.name,
-        result: JSON.stringify(output)
-      };
+  const assistantMsg = turn1?.choices?.[0]?.message || {};
+  const toolCalls = Array.isArray(assistantMsg.tool_calls) ? assistantMsg.tool_calls : [];
+  let rawOutput = String(assistantMsg.content || "");
+  if (toolCalls.length > 0) {
+    messages.push(assistantMsg);
+    for (const call of toolCalls) {
+      const fnName = String(call?.function?.name || "");
+      if (fnName) toolsUsed.add(fnName);
+      const output = toolPayloads[fnName] ?? { error: `Unknown tool: ${fnName}` };
+      messages.push({
+        role: "tool",
+        tool_call_id: call.id || fnName,
+        content: JSON.stringify(output)
+      });
+    }
+    const turn2 = await callGroq(apiKey, {
+      model,
+      messages,
+      temperature: 0.2,
+      response_format: { type: "json_object" }
     });
-    const turn2 = await ai.interactions.create({
-      model: AGENT_MODEL,
-      input: [
-        { type: "user_input", content: [{ type: "text", text: userPrompt }] },
-        ...turn1.steps ?? [],
-        ...resultSteps
-      ],
-      system_instruction: SYSTEM_INSTRUCTION,
-      tools: AGENT_TOOLS,
-      store: false,
-      response_format: {
-        type: "text",
-        mime_type: "application/json",
-        schema: ANALYSIS_RESPONSE_SCHEMA
-      },
-      generation_config: { thinking_level: "low" }
-    });
-    finalText = turn2.output_text || "";
+    rawOutput = String(turn2?.choices?.[0]?.message?.content || "");
   }
   let parsed;
   try {
-    parsed = JSON.parse(finalText.trim());
+    parsed = extractJsonObject(rawOutput);
   } catch {
     throw new Error(
-      "The analysis agent returned an unexpected response format. Please retry the run."
+      "The Groq analysis agent returned an unexpected response format. Please retry the run."
     );
   }
   const recommendations = Array.isArray(parsed.recommendations) ? parsed.recommendations.slice(0, 6).map((r) => ({
@@ -770,7 +965,7 @@ If the portfolio has zero holdings, explain clearly that no recommendations can 
     ownerId: params.ownerId,
     periodKey,
     triggerType: params.triggerType,
-    model: AGENT_MODEL,
+    model,
     promptVersion: AGENT_PROMPT_VERSION,
     idempotencyKey,
     summary: String(parsed.summary || "").slice(0, 4e3),
@@ -1300,9 +1495,13 @@ async function startServer() {
   app.set("trust proxy", true);
   app.use(express.json({ limit: "1mb" }));
   app.get("/api/health", (_req, res) => {
+    const finnhubReady = Boolean((process.env.FINNHUB_API_KEY || "").trim());
     res.json({
       status: "ok",
-      provider: "Yahoo Finance",
+      provider: finnhubReady ? "Finnhub" : "Finnhub (fallback: Yahoo Finance)",
+      finnhubConfigured: finnhubReady,
+      aiProvider: "Groq",
+      aiModel: process.env.GROQ_MODEL || "openai/gpt-oss-20b",
       limits: PROVIDER_LIMITS_NOTE
     });
   });
@@ -1396,7 +1595,7 @@ async function startServer() {
         res.json({ analysis });
       } catch (err) {
         const message = err instanceof Error ? err.message : "Agent analysis failed.";
-        const status = message.includes("GEMINI_API_KEY") ? 503 : 500;
+        const status = message.includes("GROQ_API_KEY") ? 503 : 500;
         res.status(status).json({ error: message });
       }
     }

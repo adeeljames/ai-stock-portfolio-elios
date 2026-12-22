@@ -145,17 +145,17 @@ export const SAMPLE_ANALYSIS: PortfolioAnalysis = {
   ownerId: 'sample-viewer',
   periodKey: '2026-12',
   triggerType: 'monthly',
-  model: 'gemini-helium',
-  promptVersion: 'v1.2',
+  model: 'openai/gpt-oss-20b',
+  promptVersion: 'v2.0',
   idempotencyKey: 'sample-analysis-2026-12',
   summary:
-    'This fictional sample portfolio holds 5 purchase lots across 3 accounts (Individual Brokerage, Roth IRA, and Employer 401(k)), combining positions in Alphabet (GOOGL), Apple (AAPL), and the Vanguard S&P 500 ETF (VOO). Live market prices are fetched from Yahoo Finance when you view the dashboard; run the live agent after signing in with Google to generate a fresh grounded monthly review on your exact balances.',
+    'This fictional sample portfolio holds 5 purchase lots across 3 accounts (Individual Brokerage, Roth IRA, and Employer 401(k)), combining positions in Alphabet (GOOGL), Apple (AAPL), and the Vanguard S&P 500 ETF (VOO). Live market prices are fetched from Finnhub when you view the dashboard; run the live agent after signing in with Google to generate a fresh grounded monthly review on your exact balances.',
   performanceNotes:
     'Alphabet and Apple lots were acquired across separate dates and tax wrappers, producing distinct per-lot cost bases while sharing one combined ticker exposure. Review the Combined Positions table to compare weighted average entry cost against live quotes.',
   concentrationNotes:
     'Two individual technology-oriented issuers (GOOGL and AAPL) drive the majority of equity exposure. Because S&P 500 index funds like VOO also hold Alphabet and Apple as top components, effective look-through concentration is higher than the direct share weights alone.',
   dataQualityNotes:
-    'Sample mode displays fictional account and lot records paired with live market quotes when reachable. Sign in with Google to save your own holdings, persist price history snapshots, and run the Gemini analysis agent on demand.',
+    'Sample mode displays fictional account and lot records paired with live market quotes when reachable. Sign in with Google to save your own holdings, persist price history snapshots, and run the Groq analysis agent on demand.',
   recommendations: [
     {
       title: 'Monitor combined issuer weight across tax wrappers',

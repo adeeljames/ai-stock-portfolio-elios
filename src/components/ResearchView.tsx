@@ -66,7 +66,7 @@ export const ResearchView: React.FC<ResearchViewProps> = ({
   const [history, setHistory] = useState<PriceHistoryPoint[]>([]);
   const [historyLoading, setHistoryLoading] = useState(false);
   const [historyError, setHistoryError] = useState<string | null>(null);
-  const [historySource, setHistorySource] = useState('Yahoo Finance');
+  const [historySource, setHistorySource] = useState('Finnhub');
 
   const [searchInput, setSearchInput] = useState('');
   const [searchResults, setSearchResults] = useState<
@@ -102,7 +102,7 @@ export const ResearchView: React.FC<ResearchViewProps> = ({
         }
         if (!cancelled) {
           setHistory(Array.isArray(data.points) ? data.points : []);
-          setHistorySource(String(data.source || 'Yahoo Finance'));
+          setHistorySource(String(data.source || 'Finnhub'));
         }
       })
       .catch((err) => {
@@ -319,7 +319,7 @@ export const ResearchView: React.FC<ResearchViewProps> = ({
                 </span>
               </div>
               <p className="mt-1 text-xs text-[#64748B] font-mono">
-                {quote?.exchange || 'Equity'} · Source: {quote?.source || 'Yahoo Finance'} ·{' '}
+                {quote?.exchange || 'Equity'} · Source: {quote?.source || 'Finnhub'} ·{' '}
                 {quote?.status === 'fresh'
                   ? 'Fresh'
                   : quote?.status === 'stale'
@@ -546,7 +546,7 @@ export const ResearchView: React.FC<ResearchViewProps> = ({
             </p>
           )}
           <div className="mt-4 pt-4 border-t border-[#E2E8F0] text-xs text-[#64748B]">
-            Market data provider limits: Yahoo Finance public chart API is cached for 5 minutes server-side (15 minutes for historical charts). Stale or unavailable quotes are flagged transparently without substituting fabricated prices.
+            Market data provider limits: Finnhub quotes are cached 5 minutes server-side (60 requests/minute free tier) with 24-hour profile and 52-week metric caching. Historical charts fall back to Yahoo Finance when Finnhub free tier restricts candles. Stale or unavailable quotes are flagged transparently without fabricating prices.
           </div>
         </section>
       </div>
